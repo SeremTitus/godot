@@ -30,6 +30,7 @@
 
 #include "main.h"
 
+#include "core/background_process/background_process.h"
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/core_globals.h"
@@ -3995,6 +3996,7 @@ int Main::start() {
 	String positional_arg;
 	String game_path;
 	String script;
+	String background_service_script;
 	String main_loop_type;
 	bool check_only = false;
 
@@ -4092,6 +4094,8 @@ int Main::start() {
 			bool parsed_pair = true;
 			if (E->get() == "-s" || E->get() == "--script") {
 				script = E->next()->get();
+			} else if (E->get() == "--background-service-script") {
+				background_service_script = E->next()->get();
 			} else if (E->get() == "--main-loop") {
 				main_loop_type = E->next()->get();
 #ifdef TOOLS_ENABLED
@@ -4306,6 +4310,14 @@ int Main::start() {
 	game_path = String();
 	main_loop_type = String();
 #endif // defined(OVERRIDE_PATH_ENABLED)
+
+	const bool running_in_background_service = !background_service_script.is_empty();
+	BackgroundProcess::set_running_in_background_service(running_in_background_service);
+	if (running_in_background_service) {
+		script = background_service_script;
+		game_path = String();
+		main_loop_type = String();
+	}
 
 	if (script.is_empty() && game_path.is_empty()) {
 		const String main_scene = GLOBAL_GET("application/run/main_scene");

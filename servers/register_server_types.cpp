@@ -166,7 +166,6 @@ void register_server_types() {
 	GDREGISTER_CLASS(AudioServer);
 
 	GDREGISTER_CLASS(NativeMenu);
-
 	GDREGISTER_CLASS(CameraServer);
 
 	GDREGISTER_ABSTRACT_CLASS(RenderingDevice);

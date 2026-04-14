@@ -32,6 +32,7 @@
 
 #include "java_godot_view_wrapper.h"
 
+#include "core/background_process/background_process_platform.h"
 #include "core/math/color.h"
 #include "core/templates/list.h"
 #include "core/templates/vector.h"
@@ -40,7 +41,7 @@
 #include <jni.h>
 
 // Class that makes functions in java/src/org/godotengine/godot/Godot.kt callable from C++
-class GodotJavaWrapper {
+class GodotJavaWrapper : public BackgroundProcessPlatform {
 private:
 	jobject godot_native_bridge;
 	jclass godot_native_bridge_class;
@@ -64,6 +65,11 @@ private:
 	jmethodID _request_permission = nullptr;
 	jmethodID _request_permissions = nullptr;
 	jmethodID _get_granted_permissions = nullptr;
+	jmethodID _start_background_service = nullptr;
+	jmethodID _is_background_service_running = nullptr;
+	jmethodID _has_background_service_notification_permission = nullptr;
+	jmethodID _request_background_service_notification_permission = nullptr;
+	jmethodID _stop_background_service = nullptr;
 	jmethodID _get_gdextension_list_config_file = nullptr;
 	jmethodID _get_ca_certificates = nullptr;
 	jmethodID _init_input_devices = nullptr;
@@ -128,6 +134,11 @@ public:
 	bool request_permission(const String &p_name);
 	bool request_permissions();
 	Vector<String> get_granted_permissions() const;
+	bool start_background_service(const String &p_script_path, const String &p_notification_title, const String &p_notification_text);
+	bool is_background_service_running() const;
+	bool has_background_service_notification_permission() const;
+	bool request_background_service_notification_permission();
+	bool stop_background_service();
 	String get_ca_certificates() const;
 	void init_input_devices();
 	void vibrate(int p_duration_ms, float p_amplitude = -1.0);

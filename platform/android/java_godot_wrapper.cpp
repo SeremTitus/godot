@@ -32,12 +32,43 @@
 
 #include "jni_utils.h"
 
+#include "core/background_process/background_process.h"
+
 // JNIEnv is only valid within the thread it belongs to, in a multi threading environment
 // we can't cache it.
 // For Godot we call most access methods from our thread and we thus get a valid JNIEnv
 // from get_jni_env(). For one or two we expect to pass the environment
 
 // TODO we could probably create a base class for this...
+
+namespace {
+bool _call_bool_method(jobject p_bridge, jmethodID p_method) {
+	if (p_method == nullptr) {
+		return false;
+	}
+
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, false);
+	return env->CallBooleanMethod(p_bridge, p_method);
+}
+
+bool _call_string_bool_method(jobject p_bridge, jmethodID p_method, const String &p_arg0, const String &p_arg1, const String &p_arg2) {
+	if (p_method == nullptr) {
+		return false;
+	}
+
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, false);
+	jstring j_arg0 = env->NewStringUTF(p_arg0.utf8().get_data());
+	jstring j_arg1 = env->NewStringUTF(p_arg1.utf8().get_data());
+	jstring j_arg2 = env->NewStringUTF(p_arg2.utf8().get_data());
+	const bool result = env->CallBooleanMethod(p_bridge, p_method, j_arg0, j_arg1, j_arg2);
+	env->DeleteLocalRef(j_arg0);
+	env->DeleteLocalRef(j_arg1);
+	env->DeleteLocalRef(j_arg2);
+	return result;
+}
+} // namespace
 
 GodotJavaWrapper::GodotJavaWrapper(JNIEnv *p_env, jobject p_godot_native_bridge) {
 	godot_native_bridge = p_env->NewGlobalRef(p_godot_native_bridge);
@@ -69,6 +100,11 @@ GodotJavaWrapper::GodotJavaWrapper(JNIEnv *p_env, jobject p_godot_native_bridge)
 	_request_permission = p_env->GetMethodID(godot_native_bridge_class, "requestPermission", "(Ljava/lang/String;)Z");
 	_request_permissions = p_env->GetMethodID(godot_native_bridge_class, "requestPermissions", "()Z");
 	_get_granted_permissions = p_env->GetMethodID(godot_native_bridge_class, "getGrantedPermissions", "()[Ljava/lang/String;");
+	_start_background_service = p_env->GetMethodID(godot_native_bridge_class, "startBackgroundService", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+	_is_background_service_running = p_env->GetMethodID(godot_native_bridge_class, "isBackgroundServiceRunning", "()Z");
+	_has_background_service_notification_permission = p_env->GetMethodID(godot_native_bridge_class, "hasBackgroundServiceNotificationPermission", "()Z");
+	_request_background_service_notification_permission = p_env->GetMethodID(godot_native_bridge_class, "requestBackgroundServiceNotificationPermission", "()Z");
+	_stop_background_service = p_env->GetMethodID(godot_native_bridge_class, "stopBackgroundService", "()Z");
 	_get_ca_certificates = p_env->GetMethodID(godot_native_bridge_class, "getCACertificates", "()Ljava/lang/String;");
 	_init_input_devices = p_env->GetMethodID(godot_native_bridge_class, "initInputDevices", "()V");
 	_vibrate = p_env->GetMethodID(godot_native_bridge_class, "vibrate", "(II)V");
@@ -103,12 +139,16 @@ GodotJavaWrapper::GodotJavaWrapper(JNIEnv *p_env, jobject p_godot_native_bridge)
 	_enter_pip_mode = p_env->GetMethodID(godot_native_bridge_class, "nativeEnterPiPMode", "()V");
 	_set_pip_mode_aspect_ratio = p_env->GetMethodID(godot_native_bridge_class, "nativeSetPiPModeAspectRatio", "(II)V");
 	_set_auto_enter_pip_mode_on_background = p_env->GetMethodID(godot_native_bridge_class, "nativeSetAutoEnterPiPModeOnBackground", "(Z)V");
+
+	BackgroundProcess::set_platform_interface(this);
 }
 
 GodotJavaWrapper::~GodotJavaWrapper() {
 	if (godot_view) {
 		delete godot_view;
 	}
+
+	BackgroundProcess::set_platform_interface(nullptr);
 
 	JNIEnv *env = get_jni_env();
 	ERR_FAIL_NULL(env);
@@ -425,6 +465,26 @@ Vector<String> GodotJavaWrapper::get_granted_permissions() const {
 		}
 	}
 	return permissions_list;
+}
+
+bool GodotJavaWrapper::start_background_service(const String &p_script_path, const String &p_notification_title, const String &p_notification_text) {
+	return _call_string_bool_method(godot_native_bridge, _start_background_service, p_script_path, p_notification_title, p_notification_text);
+}
+
+bool GodotJavaWrapper::is_background_service_running() const {
+	return _call_bool_method(godot_native_bridge, _is_background_service_running);
+}
+
+bool GodotJavaWrapper::has_background_service_notification_permission() const {
+	return _call_bool_method(godot_native_bridge, _has_background_service_notification_permission);
+}
+
+bool GodotJavaWrapper::request_background_service_notification_permission() {
+	return _call_bool_method(godot_native_bridge, _request_background_service_notification_permission);
+}
+
+bool GodotJavaWrapper::stop_background_service() {
+	return _call_bool_method(godot_native_bridge, _stop_background_service);
 }
 
 Vector<String> GodotJavaWrapper::get_gdextension_list_config_file() const {

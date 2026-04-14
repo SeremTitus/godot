@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="BackgroundProcess" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Manages a platform background Godot service process.
+	</brief_description>
+	<description>
+		[BackgroundProcess] starts and manages a background Godot service process from script.
+		Current implementation is Android-only.
+
+		The script passed to [method start_background_service] is used as the entry script for the service-hosted Godot instance.
+		It is launched with [code]--headless --background-service-script &lt;path&gt;[/code].
+		[code]--background-service-script[/code] is an internal Android argument used by export templates to select the service entry script.
+
+		Because the service instance is headless, the entry script should usually inherit from [SceneTree] or [MainLoop].
+
+		Example control script:
+
+		[codeblocks]
+		[gdscript]
+		extends Node
+
+		# View logs with:
+		# adb logcat -s godot:*
+
+		const TAG := "[BackgroundControl]"
+		const BACKGROUND_TASK := preload("res://background_process_worker.gd")
+
+		func _log(message: String) -> void:
+			print("%s %s" % [TAG, message])
+
+		func _log_error(message: String) -> void:
+			printerr("%s ERROR: %s" % [TAG, message])
+			push_error("%s ERROR: %s" % [TAG, message])
+
+		func request_notifications() -> void:
+			if !OS.has_feature("android"):
+				_log("notification permission request skipped on non-Android platform")
+				return
+
+			var requested := BackgroundProcess.request_background_service_notification_permission()
+			_log("notification permission request returned: %s" % requested)
+
+		func start_background_worker() -> void:
+			if !OS.has_feature("android"):
+				_log_error("BackgroundProcess is currently Android-only")
+				return
+
+			if !BackgroundProcess.has_background_service_notification_permission():
+				_log_error("notification permission is not granted")
+				return
+
+			if BackgroundProcess.is_background_service_running():
+				_log("background service already running, stopping it first")
+				if !BackgroundProcess.stop_background_service():
+					_log_error("failed to stop the existing background service")
+					return
+
+				while BackgroundProcess.is_background_service_running():
+					await get_tree().process_frame
+
+			var started := BackgroundProcess.start_background_service(
+				BACKGROUND_TASK,
+				"My App",
+				"Background task running"
+			)
+
+			if !started:
+				_log_error("start_background_service() returned false")
+				return
+
+			_log("background service start requested")
+
+		func stop_background_worker() -> void:
+			if !BackgroundProcess.is_background_service_running():
+				_log("background service is not running")
+				return
+
+			if !BackgroundProcess.stop_background_service():
+				_log_error("stop_background_service() returned false")
+				return
+
+			_log("background service stop requested")
+		[/gdscript]
+		[/codeblocks]
+
+		Example worker script:
+
+		[codeblocks]
+		[gdscript]
+		extends SceneTree
+
+		# View logs with:
+		# adb logcat -s godot:*
+
+		const TAG := "[BackgroundWorker]"
+
+		var _timer: Timer
+
+		func _log(message: String) -> void:
+			print("%s %s" % [TAG, message])
+
+		func _log_error(message: String) -> void:
+			printerr("%s ERROR: %s" % [TAG, message])
+			push_error("%s ERROR: %s" % [TAG, message])
+
+		func _initialize() -> void:
+			_log("initializing background worker")
+
+			if !BackgroundProcess.is_running_in_background_service():
+				_log_error("script was not started by the managed background service")
+				quit()
+				return
+
+			_timer = Timer.new()
+			_timer.wait_time = 5.0
+			_timer.one_shot = false
+			_timer.autostart = true
+			_timer.timeout.connect(_on_tick)
+			root.add_child(_timer)
+
+			_log("background worker started")
+
+		func _on_tick() -> void:
+			_log("background tick")
+
+		func _finalize() -> void:
+			_log("background worker exiting")
+		[/gdscript]
+		[/codeblocks]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="has_background_service_notification_permission" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if background service notifications are currently allowed.
+			</description>
+		</method>
+		<method name="is_background_service_running" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the managed background service is currently running.
+			</description>
+		</method>
+		<method name="is_running_in_background_service" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when called from the background service-hosted process.
+			</description>
+		</method>
+		<method name="request_background_service_notification_permission">
+			<return type="bool" />
+			<description>
+				Requests Android's notification permission dialog for foreground-service notifications when needed.
+				Returns [code]true[/code] if permission is already granted.
+			</description>
+		</method>
+		<method name="start_background_service">
+			<return type="bool" />
+			<param index="0" name="script" type="Script" />
+			<param index="1" name="notification_title" type="String" />
+			<param index="2" name="notification_text" type="String" />
+			<description>
+				Requests start of the managed background service and passes [param script] as the service entry script.
+				Returns [code]false[/code] if [param script] has no resource path, if the service is already running, or when Android prerequisites are not met.
+
+			</description>
+		</method>
+		<method name="stop_background_service">
+			<return type="bool" />
+			<description>
+				Requests stop of the managed background service.
+				Returns [code]false[/code] when no managed background service is running.
+			</description>
+		</method>
+	</methods>
+	<members>
+	</members>
+	<signals>
+	</signals>
+	<constants>
+	</constants>
+</class>

@@ -30,7 +30,9 @@
 
 package org.godotengine.godot
 
+import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.*
 import android.content.pm.PackageManager
@@ -49,6 +51,7 @@ import androidx.annotation.Keep
 import androidx.annotation.StringRes
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.toColorInt
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
@@ -64,6 +67,7 @@ import org.godotengine.godot.nativeapi.GodotNativeBridge
 import org.godotengine.godot.plugin.AndroidRuntimePlugin
 import org.godotengine.godot.plugin.GodotPlugin
 import org.godotengine.godot.plugin.GodotPluginRegistry
+import org.godotengine.godot.service.BackgroundGodotService
 import org.godotengine.godot.tts.GodotTTS
 import org.godotengine.godot.utils.GodotNetUtils
 import org.godotengine.godot.utils.PermissionsUtil
@@ -1046,16 +1050,126 @@ class Godot private constructor(val context: Context) {
 	}
 
 	fun requestPermission(name: String?): Boolean {
-		val activity = getActivity() ?: return false
-		return requestPermission(name, activity)
+		val activity = getActivity() ?: run {
+			Log.w(TAG, "Unable to request permission without an Activity host")
+			return false
+		}
+		return requestPermissionOnHostThread(name, activity)
 	}
 
 	fun requestPermissions(): Boolean {
-		return PermissionsUtil.requestManifestPermissions(getActivity())
+		val activity = getActivity() ?: run {
+			Log.w(TAG, "Unable to request manifest permissions without an Activity host")
+			return false
+		}
+		return requestManifestPermissionsOnHostThread(activity)
 	}
 
 	fun getGrantedPermissions(): Array<String?>? {
 		return PermissionsUtil.getGrantedPermissions(context)
+	}
+
+	private fun createBackgroundServiceIntent(
+		action: String,
+		scriptPath: String = "",
+		notificationTitle: String = "",
+		notificationText: String = ""
+	) = Intent(context, BackgroundGodotService::class.java).apply {
+		this.action = action
+		if (scriptPath.isNotBlank()) {
+			putExtra(BackgroundGodotService.EXTRA_SCRIPT_PATH, scriptPath)
+			putExtra(BackgroundGodotService.EXTRA_NOTIFICATION_TITLE, notificationTitle)
+			putExtra(BackgroundGodotService.EXTRA_NOTIFICATION_TEXT, notificationText)
+		}
+	}
+
+	fun startBackgroundService(scriptPath: String, notificationTitle: String, notificationText: String): Boolean {
+		if (scriptPath.isBlank()) {
+			return false
+		}
+
+		if (isBackgroundServiceRunning()) {
+			return false
+		}
+
+		if (!hasBackgroundServiceNotificationPermission()) {
+			return false
+		}
+
+		return try {
+			ContextCompat.startForegroundService(
+				context,
+				createBackgroundServiceIntent(
+					BackgroundGodotService.ACTION_START,
+					scriptPath,
+					notificationTitle,
+					notificationText
+				)
+			)
+			true
+		} catch (e: Exception) {
+			Log.e(TAG, "Unable to start background service", e)
+			false
+		}
+	}
+
+	@Suppress("DEPRECATION")
+	fun isBackgroundServiceRunning(): Boolean {
+		val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+		val serviceClassName = BackgroundGodotService::class.java.name
+		return activityManager.getRunningServices(Int.MAX_VALUE).any {
+			it.service.packageName == context.packageName && it.service.className == serviceClassName
+		}
+	}
+
+	fun hasBackgroundServiceNotificationPermission(): Boolean {
+		return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+			ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+	}
+
+	fun requestBackgroundServiceNotificationPermission(): Boolean {
+		if (hasBackgroundServiceNotificationPermission()) {
+			return true
+		}
+		val activity = getActivity() ?: run {
+			Log.w(TAG, "Unable to request background service notification permission without an Activity host")
+			return false
+		}
+		return requestPermissionOnHostThread(Manifest.permission.POST_NOTIFICATIONS, activity)
+	}
+
+	fun stopBackgroundService(): Boolean {
+		if (!isBackgroundServiceRunning()) {
+			return false
+		}
+
+		return try {
+			context.startService(createBackgroundServiceIntent(BackgroundGodotService.ACTION_STOP))
+			true
+		} catch (e: Exception) {
+			Log.e(TAG, "Unable to stop background service", e)
+			false
+		}
+	}
+
+	private fun requestPermissionOnHostThread(permissionName: String?, activity: Activity): Boolean {
+		return if (Looper.getMainLooper().thread == Thread.currentThread()) {
+			requestPermission(permissionName, activity)
+		} else {
+			val task = FutureTask(Callable { requestPermission(permissionName, activity) })
+			runOnHostThread(task)
+			task.get()
+		}
+	}
+
+	private fun requestManifestPermissionsOnHostThread(activity: Activity): Boolean {
+		return if (Looper.getMainLooper().thread == Thread.currentThread()) {
+			PermissionsUtil.requestManifestPermissions(activity)
+		} else {
+			val task = FutureTask(Callable { PermissionsUtil.requestManifestPermissions(activity) })
+			runOnHostThread(task)
+			task.get()
+		}
 	}
 
 	/**

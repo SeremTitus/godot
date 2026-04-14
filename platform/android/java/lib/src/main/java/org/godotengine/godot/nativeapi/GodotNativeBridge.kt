@@ -167,6 +167,17 @@ internal class GodotNativeBridge(private val godot: Godot) {
 
 	private fun getGrantedPermissions() = godot.getGrantedPermissions()
 
+	private fun startBackgroundService(scriptPath: String, notificationTitle: String, notificationText: String) =
+		godot.startBackgroundService(scriptPath, notificationTitle, notificationText)
+
+	private fun isBackgroundServiceRunning() = godot.isBackgroundServiceRunning()
+
+	private fun hasBackgroundServiceNotificationPermission() = godot.hasBackgroundServiceNotificationPermission()
+
+	private fun requestBackgroundServiceNotificationPermission() = godot.requestBackgroundServiceNotificationPermission()
+
+	private fun stopBackgroundService() = godot.stopBackgroundService()
+
 	/**
 	 * Used by the native code (java_godot_wrapper.h) to vibrate the device.
 	 * @param durationMs

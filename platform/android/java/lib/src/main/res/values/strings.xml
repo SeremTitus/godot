@@ -58,4 +58,8 @@
 
 	<!-- Labels for the dialog action buttons -->
 	<string name="dialog_ok">OK</string>
+	<string name="background_service_channel_name">Background tasks</string>
+	<string name="background_service_channel_description">Shows background service status.</string>
+	<string name="background_service_stop_action">Stop</string>
+	<string name="background_service_notification_text_default">Background task running</string>
 </resources>

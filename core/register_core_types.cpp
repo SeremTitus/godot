@@ -30,6 +30,7 @@
 
 #include "register_core_types.h"
 
+#include "core/background_process/background_process.h"
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/core_bind.h"
@@ -114,6 +115,7 @@ static CoreBind::EngineDebugger *_engine_debugger = nullptr;
 
 static IP *ip = nullptr;
 static Time *_time = nullptr;
+static BackgroundProcess *background_process = nullptr;
 
 static CoreBind::Geometry2D *_geometry_2d = nullptr;
 static CoreBind::Geometry3D *_geometry_3d = nullptr;
@@ -149,6 +151,8 @@ void register_core_types() {
 
 	GDREGISTER_CLASS(Time);
 	_time = memnew(Time);
+	GDREGISTER_CLASS(BackgroundProcess);
+	background_process = memnew(BackgroundProcess);
 	ResourceLoader::initialize();
 
 	Variant::register_types();
@@ -373,6 +377,7 @@ void register_core_singletons() {
 	OS::get_singleton()->benchmark_begin_measure("Core", "Register Singletons");
 
 	Engine::get_singleton()->add_singleton(Engine::Singleton("IP", IP::get_singleton(), "IP"));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("BackgroundProcess", BackgroundProcess::get_singleton(), "BackgroundProcess"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Geometry2D", CoreBind::Geometry2D::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Geometry3D", CoreBind::Geometry3D::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("ResourceLoader", CoreBind::ResourceLoader::get_singleton()));
@@ -418,6 +423,7 @@ void unregister_core_types() {
 	// Destroy singletons in reverse order to ensure dependencies are not broken.
 
 	memdelete(worker_thread_pool);
+	memdelete(background_process);
 
 	memdelete(_engine_debugger);
 	memdelete(_marshalls);

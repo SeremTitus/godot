@@ -3,6 +3,10 @@
     android:versionCode="1"
     android:versionName="1.0">
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
 
         <!-- Records the version of the Godot library -->
@@ -11,6 +15,11 @@
             android:value="${godotLibraryVersion}" />
 
         <service android:name=".GodotDownloaderService" />
+        <service
+            android:name=".service.BackgroundGodotService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":background_service" />
 
         <activity
             android:name=".utils.ProcessPhoenix"
