@@ -258,6 +258,13 @@ void GDScriptEditorTranslationParserPlugin::_assess_expression(const GDScriptPar
 			_assess_expression(binary_op_node->left_operand);
 			_assess_expression(binary_op_node->right_operand);
 		} break;
+		case GDScriptParser::Node::BUILDER_EXPRESSION: {
+			const GDScriptParser::BuilderExpressionNode *builder_node = static_cast<const GDScriptParser::BuilderExpressionNode *>(p_expression);
+			_assess_expression(builder_node->initializer);
+			for (int i = 0; i < builder_node->items.size(); i++) {
+				_assess_expression(builder_node->items[i]);
+			}
+		} break;
 		case GDScriptParser::Node::CALL: {
 			_assess_call(static_cast<const GDScriptParser::CallNode *>(p_expression));
 		} break;

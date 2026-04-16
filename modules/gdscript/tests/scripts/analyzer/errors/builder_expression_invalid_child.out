@@ -1,0 +1,2 @@
+GDTEST_ANALYZER_ERROR
+>> ERROR at line 9: Cannot add builder child "RefCounted" to "Parent" via add_child().

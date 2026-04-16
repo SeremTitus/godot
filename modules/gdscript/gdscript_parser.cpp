@@ -364,6 +364,10 @@ void GDScriptParser::override_completion_context(const Node *p_for_node, Complet
 	context.current_argument = p_argument;
 	context.node = p_node;
 	context.parser = this;
+	if (!builder_stack.is_empty()) {
+		context.builder_base_expression = builder_stack.back()->get()->initializer;
+		context.is_builder_context = true;
+	}
 	if (!completion_call_stack.is_empty()) {
 		context.call = completion_call_stack.back()->get();
 	}
@@ -386,6 +390,10 @@ void GDScriptParser::make_completion_context(CompletionType p_type, Node *p_node
 	context.current_argument = p_argument;
 	context.node = p_node;
 	context.parser = this;
+	if (!builder_stack.is_empty()) {
+		context.builder_base_expression = builder_stack.back()->get()->initializer;
+		context.is_builder_context = true;
+	}
 	if (!completion_call_stack.is_empty()) {
 		context.call = completion_call_stack.back()->get();
 	}
@@ -407,6 +415,10 @@ void GDScriptParser::make_completion_context(CompletionType p_type, Variant::Typ
 	context.current_line = tokenizer->get_cursor_line();
 	context.builtin_type = p_builtin_type;
 	context.parser = this;
+	if (!builder_stack.is_empty()) {
+		context.builder_base_expression = builder_stack.back()->get()->initializer;
+		context.is_builder_context = true;
+	}
 	if (!completion_call_stack.is_empty()) {
 		context.call = completion_call_stack.back()->get();
 	}
@@ -3394,6 +3406,278 @@ GDScriptParser::ExpressionNode *GDScriptParser::parse_dictionary(ExpressionNode 
 	return dictionary;
 }
 
+bool GDScriptParser::is_builder_head_expression(ExpressionNode *p_expression) const {
+	if (p_expression == nullptr) {
+		return false;
+	}
+
+	switch (p_expression->type) {
+		case Node::IDENTIFIER:
+			return true;
+		case Node::SUBSCRIPT: {
+			const SubscriptNode *subscript = static_cast<const SubscriptNode *>(p_expression);
+			return subscript->is_attribute && is_builder_head_expression(subscript->base);
+		}
+		default:
+			return false;
+	}
+}
+
+bool GDScriptParser::is_builder_target_expression(ExpressionNode *p_expression) const {
+	if (p_expression == nullptr) {
+		return false;
+	}
+
+	switch (p_expression->type) {
+		case Node::IDENTIFIER:
+			return true;
+		case Node::SUBSCRIPT: {
+			const SubscriptNode *subscript = static_cast<const SubscriptNode *>(p_expression);
+			return subscript->is_attribute && is_builder_target_expression(subscript->base);
+		}
+		case Node::CALL: {
+			const CallNode *call = static_cast<const CallNode *>(p_expression);
+			return !call->is_super && is_builder_target_expression(call->callee);
+		}
+		default:
+			return false;
+	}
+}
+
+bool GDScriptParser::is_builder_item_expression(ExpressionNode *p_expression) const {
+	if (p_expression == nullptr) {
+		return false;
+	}
+
+	switch (p_expression->type) {
+		case Node::ASSIGNMENT:
+		case Node::CALL:
+		case Node::BUILDER_EXPRESSION:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool GDScriptParser::is_builder_child_constructor_call(ExpressionNode *p_expression) const {
+	if (p_expression == nullptr || p_expression->type != Node::CALL) {
+		return false;
+	}
+
+	const CallNode *call = static_cast<const CallNode *>(p_expression);
+	if (call->is_super || call->function_name != SNAME("new") || call->callee == nullptr || call->callee->type != Node::SUBSCRIPT) {
+		return false;
+	}
+
+	const SubscriptNode *subscript = static_cast<const SubscriptNode *>(call->callee);
+	return subscript->is_attribute && subscript->attribute != nullptr && subscript->attribute->name == SNAME("new") && is_builder_target_expression(subscript->base);
+}
+
+bool GDScriptParser::builder_item_contains_await(ExpressionNode *p_expression) const {
+	if (p_expression == nullptr) {
+		return false;
+	}
+
+	switch (p_expression->type) {
+		case Node::AWAIT:
+			return true;
+		case Node::ARRAY: {
+			const ArrayNode *array = static_cast<const ArrayNode *>(p_expression);
+			for (int i = 0; i < array->elements.size(); i++) {
+				if (builder_item_contains_await(array->elements[i])) {
+					return true;
+				}
+			}
+		} break;
+		case Node::ASSIGNMENT: {
+			const AssignmentNode *assignment = static_cast<const AssignmentNode *>(p_expression);
+			return builder_item_contains_await(assignment->assigned_value);
+		}
+		case Node::BINARY_OPERATOR: {
+			const BinaryOpNode *binary = static_cast<const BinaryOpNode *>(p_expression);
+			return builder_item_contains_await(binary->left_operand) || builder_item_contains_await(binary->right_operand);
+		}
+		case Node::BUILDER_EXPRESSION: {
+			const BuilderExpressionNode *builder = static_cast<const BuilderExpressionNode *>(p_expression);
+			if (builder_item_contains_await(builder->initializer)) {
+				return true;
+			}
+			for (int i = 0; i < builder->items.size(); i++) {
+				if (builder_item_contains_await(builder->items[i])) {
+					return true;
+				}
+			}
+		} break;
+		case Node::CALL: {
+			const CallNode *call = static_cast<const CallNode *>(p_expression);
+			for (int i = 0; i < call->arguments.size(); i++) {
+				if (builder_item_contains_await(call->arguments[i])) {
+					return true;
+				}
+			}
+		} break;
+		case Node::CAST:
+			return builder_item_contains_await(static_cast<const CastNode *>(p_expression)->operand);
+		case Node::DICTIONARY: {
+			const DictionaryNode *dictionary = static_cast<const DictionaryNode *>(p_expression);
+			for (int i = 0; i < dictionary->elements.size(); i++) {
+				if (builder_item_contains_await(dictionary->elements[i].key) || builder_item_contains_await(dictionary->elements[i].value)) {
+					return true;
+				}
+			}
+		} break;
+		case Node::LAMBDA:
+			return false;
+		case Node::SUBSCRIPT: {
+			const SubscriptNode *subscript = static_cast<const SubscriptNode *>(p_expression);
+			return builder_item_contains_await(subscript->base) || (!subscript->is_attribute && builder_item_contains_await(subscript->index));
+		}
+		case Node::TERNARY_OPERATOR: {
+			const TernaryOpNode *ternary = static_cast<const TernaryOpNode *>(p_expression);
+			return builder_item_contains_await(ternary->condition) || builder_item_contains_await(ternary->true_expr) || builder_item_contains_await(ternary->false_expr);
+		}
+		case Node::TYPE_TEST:
+			return builder_item_contains_await(static_cast<const TypeTestNode *>(p_expression)->operand);
+		case Node::UNARY_OPERATOR:
+			return builder_item_contains_await(static_cast<const UnaryOpNode *>(p_expression)->operand);
+		default:
+			break;
+	}
+
+	return false;
+}
+
+bool GDScriptParser::mark_builder_head(ExpressionNode *p_expression) {
+	if (p_expression == nullptr) {
+		return false;
+	}
+
+	switch (p_expression->type) {
+		case Node::IDENTIFIER: {
+			IdentifierNode *identifier = static_cast<IdentifierNode *>(p_expression);
+			identifier->source = IdentifierNode::BUILDER_RECEIVER;
+			identifier->parameter_source = nullptr;
+			return true;
+		}
+		case Node::SUBSCRIPT: {
+			SubscriptNode *subscript = static_cast<SubscriptNode *>(p_expression);
+			return subscript->is_attribute && mark_builder_head(subscript->base);
+		}
+		default:
+			return false;
+	}
+}
+
+GDScriptParser::ExpressionNode *GDScriptParser::parse_builder(ExpressionNode *p_previous_operand, bool p_can_assign) {
+	BuilderExpressionNode *builder = alloc_node<BuilderExpressionNode>();
+	reset_extents(builder, p_previous_operand);
+	update_extents(builder);
+	builder->initializer = p_previous_operand;
+
+	if (!is_builder_target_expression(p_previous_operand)) {
+		push_error("Builder expressions must be constructed from a class path or constructor call.", builder);
+	}
+
+	const bool had_multiline_context = multiline_stack.back()->get();
+	if (had_multiline_context) {
+		push_multiline(false);
+		tokenizer->push_expression_indented_block();
+	}
+
+	builder_stack.push_back(builder);
+
+	bool multiline = false;
+	if (match(GDScriptTokenizer::Token::NEWLINE)) {
+		if (match(GDScriptTokenizer::Token::INDENT)) {
+			multiline = true;
+		} else if (!check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+			push_error(R"(Builder body should be indented after "{".)");
+		}
+	}
+
+	while (!is_at_end() && !check(GDScriptTokenizer::Token::BRACE_CLOSE) && !(multiline && check(GDScriptTokenizer::Token::DEDENT))) {
+		ExpressionNode *item = parse_expression(true);
+		if (item == nullptr) {
+			if (!is_at_end() && !check(GDScriptTokenizer::Token::BRACE_CLOSE) && !(multiline && check(GDScriptTokenizer::Token::DEDENT))) {
+				advance();
+				push_error(vformat(R"(Expected builder item, found "%s" instead.)", previous.get_name()));
+			}
+		} else {
+			if (item->type != Node::ASSIGNMENT && item->type != Node::CALL && is_builder_head_expression(item)) {
+				mark_builder_head(item);
+			}
+			if (!is_builder_item_expression(item)) {
+				push_error("Builder items must be property assignments, method calls, or nested builder expressions.", item);
+			} else if (item->type == Node::ASSIGNMENT) {
+				AssignmentNode *assignment = static_cast<AssignmentNode *>(item);
+				if (assignment->operation != AssignmentNode::OP_NONE) {
+					push_error("Builder assignments do not support compound assignment operators.", assignment);
+				}
+				if (!is_builder_head_expression(assignment->assignee) || !mark_builder_head(assignment->assignee)) {
+					push_error("Builder assignments must target receiver-relative property access.", assignment->assignee);
+				}
+			} else if (item->type == Node::CALL) {
+				CallNode *call = static_cast<CallNode *>(item);
+				if (!is_builder_child_constructor_call(call) && (call->is_super || !is_builder_head_expression(call->callee) || !mark_builder_head(call->callee))) {
+					push_error("Builder calls must target receiver-relative methods.", call);
+				}
+			}
+			if (builder_item_contains_await(item)) {
+				push_error(R"("await" is not allowed inside builder expressions.)", item);
+			}
+
+			builder->items.push_back(item);
+		}
+
+		if (multiline) {
+			if (!check(GDScriptTokenizer::Token::DEDENT) && !check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+				end_statement("builder item");
+			}
+		} else if (match(GDScriptTokenizer::Token::SEMICOLON)) {
+			continue;
+		} else if (match(GDScriptTokenizer::Token::NEWLINE)) {
+			if (match(GDScriptTokenizer::Token::INDENT)) {
+				multiline = true;
+			} else if (!check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+				push_error(R"(Builder body should be indented after a line break.)");
+			}
+		} else if (!check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+			push_error(R"(Expected ";" or "}" after builder item.)");
+			if (!is_at_end()) {
+				advance();
+			}
+		}
+	}
+
+	builder_stack.pop_back();
+
+	if (multiline && !check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+		if (match(GDScriptTokenizer::Token::DEDENT)) {
+			if (!check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+				push_error(R"(Builder body should remain indented until the closing "}".)");
+				while (!is_at_end() && !check(GDScriptTokenizer::Token::BRACE_CLOSE)) {
+					advance();
+				}
+			}
+		} else {
+			consume(GDScriptTokenizer::Token::DEDENT, R"(Missing unindent at the end of builder body.)");
+		}
+	}
+
+	consume(GDScriptTokenizer::Token::BRACE_CLOSE, R"(Expected closing "}" after builder body.)");
+
+	if (had_multiline_context) {
+		while (check(GDScriptTokenizer::Token::DEDENT) || check(GDScriptTokenizer::Token::INDENT) || check(GDScriptTokenizer::Token::NEWLINE)) {
+			current = tokenizer->scan();
+		}
+		tokenizer->pop_expression_indented_block();
+		pop_multiline();
+	}
+
+	complete_extents(builder);
+	return builder;
+}
+
 GDScriptParser::ExpressionNode *GDScriptParser::parse_grouping(ExpressionNode *p_previous_operand, bool p_can_assign) {
 	ExpressionNode *grouped = parse_expression(false);
 	pop_multiline();
@@ -4346,7 +4630,7 @@ GDScriptParser::ParseRule *GDScriptParser::get_rule(GDScriptTokenizer::Token::Ty
 		// Punctuation
 		{ &GDScriptParser::parse_array,                  	&GDScriptParser::parse_subscript,            	PREC_SUBSCRIPT }, // BRACKET_OPEN,
 		{ nullptr,                                          nullptr,                                        PREC_NONE }, // BRACKET_CLOSE,
-		{ &GDScriptParser::parse_dictionary,             	nullptr,                                        PREC_NONE }, // BRACE_OPEN,
+		{ &GDScriptParser::parse_dictionary,             	&GDScriptParser::parse_builder,              	PREC_CALL }, // BRACE_OPEN,
 		{ nullptr,                                          nullptr,                                        PREC_NONE }, // BRACE_CLOSE,
 		{ &GDScriptParser::parse_grouping,               	&GDScriptParser::parse_call,                 	PREC_CALL }, // PARENTHESIS_OPEN,
 		{ nullptr,                                          nullptr,                                        PREC_NONE }, // PARENTHESIS_CLOSE,
@@ -5823,6 +6107,21 @@ void GDScriptParser::TreePrinter::print_binary_op(BinaryOpNode *p_binary_op) {
 	push_text(")");
 }
 
+void GDScriptParser::TreePrinter::print_builder(BuilderExpressionNode *p_builder) {
+	print_expression(p_builder->initializer);
+	push_text(" {");
+	if (!p_builder->items.is_empty()) {
+		increase_indent();
+		for (int i = 0; i < p_builder->items.size(); i++) {
+			push_line();
+			print_expression(p_builder->items[i]);
+		}
+		decrease_indent();
+		push_line();
+	}
+	push_text("}");
+}
+
 void GDScriptParser::TreePrinter::print_call(CallNode *p_call) {
 	if (p_call->is_super) {
 		push_text("super");
@@ -5967,6 +6266,9 @@ void GDScriptParser::TreePrinter::print_expression(ExpressionNode *p_expression)
 			break;
 		case Node::BINARY_OPERATOR:
 			print_binary_op(static_cast<BinaryOpNode *>(p_expression));
+			break;
+		case Node::BUILDER_EXPRESSION:
+			print_builder(static_cast<BuilderExpressionNode *>(p_expression));
 			break;
 		case Node::CALL:
 			print_call(static_cast<CallNode *>(p_expression));

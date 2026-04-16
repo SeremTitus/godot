@@ -251,6 +251,222 @@ static bool _can_use_validate_call(const MethodBind *p_method, const Vector<GDSc
 	return true;
 }
 
+static bool _is_builder_child_constructor_call(const GDScriptParser::CallNode *p_call) {
+	if (p_call == nullptr || p_call->is_super || p_call->function_name != SNAME("new") || p_call->callee == nullptr || p_call->callee->type != GDScriptParser::Node::SUBSCRIPT) {
+		return false;
+	}
+
+	const GDScriptParser::SubscriptNode *subscript = static_cast<const GDScriptParser::SubscriptNode *>(p_call->callee);
+	return subscript->is_attribute && subscript->attribute != nullptr && subscript->attribute->name == SNAME("new");
+}
+
+GDScriptCodeGenerator::Address GDScriptCompiler::_parse_builder_receiver_expression(CodeGen &codegen, Error &r_error, const GDScriptParser::ExpressionNode *p_expression) {
+	GDScriptCodeGenerator *gen = codegen.generator;
+
+	if (p_expression == nullptr) {
+		_set_error("Compiler bug (please report): missing builder receiver expression.", nullptr);
+		r_error = ERR_COMPILATION_FAILED;
+		return GDScriptCodeGenerator::Address();
+	}
+
+	switch (p_expression->type) {
+		case GDScriptParser::Node::IDENTIFIER: {
+			const GDScriptParser::IdentifierNode *identifier = static_cast<const GDScriptParser::IdentifierNode *>(p_expression);
+			if (identifier->source != GDScriptParser::IdentifierNode::BUILDER_RECEIVER) {
+				_set_error("Compiler bug (please report): invalid builder receiver identifier.", p_expression);
+				r_error = ERR_COMPILATION_FAILED;
+				return GDScriptCodeGenerator::Address();
+			}
+
+			GDScriptCodeGenerator::Address result = codegen.add_temporary(_gdtype_from_datatype(p_expression->get_datatype(), codegen.script));
+			gen->write_builder_get_named(result, identifier->name);
+			return result;
+		}
+		case GDScriptParser::Node::SUBSCRIPT: {
+			const GDScriptParser::SubscriptNode *subscript = static_cast<const GDScriptParser::SubscriptNode *>(p_expression);
+			if (!subscript->is_attribute || subscript->attribute == nullptr) {
+				_set_error("Compiler bug (please report): invalid builder receiver subscript.", p_expression);
+				r_error = ERR_COMPILATION_FAILED;
+				return GDScriptCodeGenerator::Address();
+			}
+
+			GDScriptCodeGenerator::Address base = _parse_builder_receiver_expression(codegen, r_error, subscript->base);
+			if (r_error) {
+				return GDScriptCodeGenerator::Address();
+			}
+
+			GDScriptCodeGenerator::Address result = codegen.add_temporary(_gdtype_from_datatype(p_expression->get_datatype(), codegen.script));
+			gen->write_get_named(result, subscript->attribute->name, base);
+			if (base.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+				gen->pop_temporary();
+			}
+			return result;
+		}
+		default:
+			_set_error("Compiler bug (please report): unsupported builder receiver expression.", p_expression);
+			r_error = ERR_COMPILATION_FAILED;
+			return GDScriptCodeGenerator::Address();
+	}
+}
+
+void GDScriptCompiler::_parse_builder_initializer(CodeGen &codegen, Error &r_error, const GDScriptParser::BuilderExpressionNode *p_builder, const GDScriptCodeGenerator::Address &p_target) {
+	GDScriptCodeGenerator *gen = codegen.generator;
+
+	const GDScriptParser::CallNode *constructor_call = nullptr;
+	const GDScriptParser::ExpressionNode *constructor_base = p_builder->initializer;
+	Vector<GDScriptCodeGenerator::Address> arguments;
+
+	if (constructor_base != nullptr && constructor_base->type == GDScriptParser::Node::CALL) {
+		constructor_call = static_cast<const GDScriptParser::CallNode *>(constructor_base);
+		constructor_base = constructor_call->callee;
+		for (int i = 0; i < constructor_call->arguments.size(); i++) {
+			GDScriptCodeGenerator::Address arg = _parse_expression(codegen, r_error, constructor_call->arguments[i]);
+			if (r_error) {
+				return;
+			}
+			arguments.push_back(arg);
+		}
+	}
+
+	GDScriptCodeGenerator::Address base = _parse_expression(codegen, r_error, constructor_base);
+	if (r_error) {
+		return;
+	}
+
+	gen->write_call(p_target, base, SNAME("new"), arguments);
+
+	if (base.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+		gen->pop_temporary();
+	}
+	for (int i = 0; i < arguments.size(); i++) {
+		if (arguments[i].mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+			gen->pop_temporary();
+		}
+	}
+}
+
+void GDScriptCompiler::_parse_builder_item(CodeGen &codegen, Error &r_error, const GDScriptParser::ExpressionNode *p_item) {
+	GDScriptCodeGenerator *gen = codegen.generator;
+
+	switch (p_item->type) {
+		case GDScriptParser::Node::ASSIGNMENT: {
+			const GDScriptParser::AssignmentNode *assignment = static_cast<const GDScriptParser::AssignmentNode *>(p_item);
+			GDScriptCodeGenerator::Address value = _parse_expression(codegen, r_error, assignment->assigned_value);
+			if (r_error) {
+				return;
+			}
+
+			if (assignment->assignee->type == GDScriptParser::Node::IDENTIFIER) {
+				const GDScriptParser::IdentifierNode *identifier = static_cast<const GDScriptParser::IdentifierNode *>(assignment->assignee);
+				gen->write_builder_set_named(identifier->name, value);
+			} else if (assignment->assignee->type == GDScriptParser::Node::SUBSCRIPT) {
+				const GDScriptParser::SubscriptNode *subscript = static_cast<const GDScriptParser::SubscriptNode *>(assignment->assignee);
+				GDScriptCodeGenerator::Address base = _parse_builder_receiver_expression(codegen, r_error, subscript->base);
+				if (r_error) {
+					return;
+				}
+				gen->write_set_named(base, subscript->attribute->name, value);
+				if (base.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+					gen->pop_temporary();
+				}
+			} else {
+				_set_error("Compiler bug (please report): invalid builder assignment target.", assignment->assignee);
+				r_error = ERR_COMPILATION_FAILED;
+				return;
+			}
+
+			if (value.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+				gen->pop_temporary();
+			}
+		} break;
+		case GDScriptParser::Node::CALL: {
+			const GDScriptParser::CallNode *call = static_cast<const GDScriptParser::CallNode *>(p_item);
+			if (_is_builder_child_constructor_call(call)) {
+				GDScriptCodeGenerator::Address child = _parse_expression(codegen, r_error, call);
+				if (r_error) {
+					return;
+				}
+				gen->write_builder_push(child);
+				gen->write_builder_attach_child();
+				if (child.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+					gen->pop_temporary();
+				}
+				return;
+			}
+
+			Vector<GDScriptCodeGenerator::Address> arguments;
+			for (int i = 0; i < call->arguments.size(); i++) {
+				GDScriptCodeGenerator::Address arg = _parse_expression(codegen, r_error, call->arguments[i]);
+				if (r_error) {
+					return;
+				}
+				arguments.push_back(arg);
+			}
+
+			if (call->callee->type == GDScriptParser::Node::IDENTIFIER) {
+				gen->write_builder_call(call->function_name, arguments);
+			} else if (call->callee->type == GDScriptParser::Node::SUBSCRIPT) {
+				const GDScriptParser::SubscriptNode *subscript = static_cast<const GDScriptParser::SubscriptNode *>(call->callee);
+				GDScriptCodeGenerator::Address base = _parse_builder_receiver_expression(codegen, r_error, subscript->base);
+				if (r_error) {
+					return;
+				}
+				gen->write_call(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::NIL), base, call->function_name, arguments);
+				if (base.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+					gen->pop_temporary();
+				}
+			} else {
+				_set_error("Compiler bug (please report): invalid builder call target.", call->callee);
+				r_error = ERR_COMPILATION_FAILED;
+				return;
+			}
+
+			for (int i = 0; i < arguments.size(); i++) {
+				if (arguments[i].mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+					gen->pop_temporary();
+				}
+			}
+		} break;
+		case GDScriptParser::Node::BUILDER_EXPRESSION: {
+			GDScriptCodeGenerator::Address child = _parse_builder_expression(codegen, r_error, static_cast<const GDScriptParser::BuilderExpressionNode *>(p_item), true);
+			if (r_error) {
+				return;
+			}
+			gen->write_builder_attach_child();
+			if (child.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+				gen->pop_temporary();
+			}
+		} break;
+		default:
+			_set_error("Compiler bug (please report): unsupported builder item.", p_item);
+			r_error = ERR_COMPILATION_FAILED;
+			break;
+	}
+}
+
+GDScriptCodeGenerator::Address GDScriptCompiler::_parse_builder_expression(CodeGen &codegen, Error &r_error, const GDScriptParser::BuilderExpressionNode *p_builder, bool p_leave_on_builder_stack) {
+	GDScriptCodeGenerator *gen = codegen.generator;
+	GDScriptCodeGenerator::Address result = codegen.add_temporary(_gdtype_from_datatype(p_builder->get_datatype(), codegen.script));
+
+	_parse_builder_initializer(codegen, r_error, p_builder, result);
+	if (r_error) {
+		return GDScriptCodeGenerator::Address();
+	}
+
+	gen->write_builder_push(result);
+	for (int i = 0; i < p_builder->items.size(); i++) {
+		_parse_builder_item(codegen, r_error, p_builder->items[i]);
+		if (r_error) {
+			return GDScriptCodeGenerator::Address();
+		}
+	}
+	if (!p_leave_on_builder_stack) {
+		gen->write_builder_pop(result);
+	}
+
+	return result;
+}
+
 GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &codegen, Error &r_error, const GDScriptParser::ExpressionNode *p_expression, bool p_root, bool p_initializer) {
 	if (p_expression->is_constant && !(p_expression->get_datatype().is_meta_type && p_expression->get_datatype().kind == GDScriptParser::DataType::CLASS)) {
 		return codegen.add_constant(p_expression->reduced_value);
@@ -281,6 +497,11 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 					if (!p_initializer && codegen.locals.has(identifier)) {
 						return codegen.locals[identifier];
 					}
+				} break;
+				case GDScriptParser::IdentifierNode::BUILDER_RECEIVER: {
+					_set_error("Builder receiver can only be used inside a builder expression.", p_expression);
+					r_error = ERR_COMPILATION_FAILED;
+					return GDScriptCodeGenerator::Address();
 				} break;
 
 				// MEMBERS.
@@ -600,6 +821,8 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 
 			return result;
 		} break;
+		case GDScriptParser::Node::BUILDER_EXPRESSION:
+			return _parse_builder_expression(codegen, r_error, static_cast<const GDScriptParser::BuilderExpressionNode *>(p_expression));
 		case GDScriptParser::Node::CALL: {
 			const GDScriptParser::CallNode *call = static_cast<const GDScriptParser::CallNode *>(p_expression);
 			bool is_awaited = p_expression == awaited_node;

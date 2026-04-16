@@ -1206,6 +1206,20 @@ static void _find_identifiers_in_suite(const GDScriptParser::SuiteNode *p_suite,
 }
 
 static void _find_identifiers_in_base(const GDScriptCompletionIdentifier &p_base, bool p_only_functions, bool p_types_only, bool p_add_braces, HashMap<String, ScriptLanguage::CodeCompletionOption> &r_result, int p_recursion_depth);
+static bool _guess_expression_type(GDScriptParser::CompletionContext &p_context, const GDScriptParser::ExpressionNode *p_expression, GDScriptCompletionIdentifier &r_type);
+static bool _guess_builder_base_type(GDScriptParser::CompletionContext &p_context, GDScriptCompletionIdentifier &r_type) {
+	if (!p_context.is_builder_context || p_context.builder_base_expression == nullptr) {
+		return false;
+	}
+	if (!_guess_expression_type(p_context, p_context.builder_base_expression, r_type)) {
+		return false;
+	}
+	if (r_type.type.is_meta_type) {
+		r_type.type = GDScriptAnalyzer::type_from_metatype(r_type.type);
+		r_type.value = Variant();
+	}
+	return true;
+}
 
 static void _find_identifiers_in_class(const GDScriptParser::ClassNode *p_class, bool p_only_functions, bool p_types_only, bool p_static, bool p_parent_only, bool p_add_braces, HashMap<String, ScriptLanguage::CodeCompletionOption> &r_result, int p_recursion_depth) {
 	ERR_FAIL_COND(p_recursion_depth > COMPLETION_RECURSION_LIMIT);
@@ -1519,20 +1533,21 @@ static void _find_identifiers_in_base(const GDScriptCompletionIdentifier &p_base
 					return;
 				}
 
-				Callable::CallError err;
-				Variant tmp;
-				Variant::construct(base_type.builtin_type, tmp, nullptr, 0, err);
-				if (err.error != Callable::CallError::CALL_OK) {
-					return;
-				}
-
 				int location = ScriptLanguage::LOCATION_OTHER;
 
 				if (!p_only_functions) {
+					Callable::CallError err;
+					Variant tmp;
+					if (p_base.value.get_type() == Variant::NIL) {
+						Variant::construct(base_type.builtin_type, tmp, nullptr, 0, err);
+					} else {
+						err.error = Callable::CallError::CALL_OK;
+					}
+
 					List<PropertyInfo> members;
 					if (p_base.value.get_type() != Variant::NIL) {
 						p_base.value.get_property_list(&members);
-					} else {
+					} else if (err.error == Callable::CallError::CALL_OK) {
 						tmp.get_property_list(&members);
 					}
 
@@ -1555,7 +1570,15 @@ static void _find_identifiers_in_base(const GDScriptCompletionIdentifier &p_base
 				}
 
 				List<MethodInfo> methods;
-				tmp.get_method_list(&methods);
+				if (p_base.value.get_type() != Variant::NIL) {
+					p_base.value.get_method_list(&methods);
+				} else {
+					List<StringName> method_names;
+					Variant::get_builtin_method_list(base_type.builtin_type, &method_names);
+					for (const StringName &method_name : method_names) {
+						methods.push_back(Variant::get_builtin_method_info(base_type.builtin_type, method_name));
+					}
+				}
 				for (const MethodInfo &E : methods) {
 					if (base_type.kind == GDScriptParser::DataType::ENUM && base_type.is_meta_type && !(E.flags & METHOD_FLAG_CONST)) {
 						// Enum types are static and cannot change, therefore we skip non-const dictionary methods.
@@ -1584,6 +1607,17 @@ static void _find_identifiers_in_base(const GDScriptCompletionIdentifier &p_base
 }
 
 static void _find_identifiers(const GDScriptParser::CompletionContext &p_context, bool p_only_functions, bool p_add_braces, HashMap<String, ScriptLanguage::CodeCompletionOption> &r_result, int p_recursion_depth) {
+	if (p_context.is_builder_context && p_context.builder_base_expression != nullptr) {
+		GDScriptCompletionIdentifier builder_base;
+		GDScriptParser::CompletionContext builder_context = p_context;
+		if (_guess_builder_base_type(builder_context, builder_base)) {
+			_find_identifiers_in_base(builder_base, p_only_functions, false, p_add_braces, r_result, p_recursion_depth);
+		}
+		if (!p_only_functions) {
+			_list_available_types(false, builder_context, r_result);
+		}
+	}
+
 	if (!p_only_functions && p_context.current_suite) {
 		// This includes function parameters, since they are also locals.
 		_find_identifiers_in_suite(p_context.current_suite, r_result);
@@ -1971,6 +2005,10 @@ static bool _guess_expression_type(GDScriptParser::CompletionContext &p_context,
 				const GDScriptParser::IdentifierNode *id = static_cast<const GDScriptParser::IdentifierNode *>(p_expression);
 				found = _guess_identifier_type(p_context, id, r_type);
 			} break;
+			case GDScriptParser::Node::BUILDER_EXPRESSION:
+				r_type.type = p_expression->get_datatype();
+				found = r_type.type.is_set();
+				break;
 			case GDScriptParser::Node::DICTIONARY: {
 				// Try to recreate the dictionary.
 				const GDScriptParser::DictionaryNode *dn = static_cast<const GDScriptParser::DictionaryNode *>(p_expression);
@@ -2056,7 +2094,12 @@ static bool _guess_expression_type(GDScriptParser::CompletionContext &p_context,
 				GDScriptCompletionIdentifier base;
 				if (callee_type == GDScriptParser::Node::IDENTIFIER || call->is_super) {
 					// Simple call, so base is 'self'.
-					if (p_context.current_class) {
+					const GDScriptParser::IdentifierNode *callee_id = call->is_super ? nullptr : static_cast<const GDScriptParser::IdentifierNode *>(call->callee);
+					if (callee_id && callee_id->source == GDScriptParser::IdentifierNode::BUILDER_RECEIVER && p_context.is_builder_context && p_context.builder_base_expression != nullptr) {
+						if (!_guess_builder_base_type(c, base)) {
+							break;
+						}
+					} else if (p_context.current_class) {
 						if (call->is_super) {
 							base.type = p_context.current_class->base_type;
 							base.value = p_context.base;
@@ -2356,6 +2399,15 @@ static bool _guess_identifier_type(GDScriptParser::CompletionContext &p_context,
 
 	bool can_be_local = true;
 	switch (p_identifier->source) {
+		case GDScriptParser::IdentifierNode::BUILDER_RECEIVER:
+			if (p_context.is_builder_context && p_context.builder_base_expression != nullptr) {
+				GDScriptCompletionIdentifier builder_base;
+				if (_guess_builder_base_type(p_context, builder_base)) {
+					return _guess_identifier_type_from_base(p_context, builder_base, p_identifier->name, r_type);
+				}
+			}
+			can_be_local = false;
+			break;
 		case GDScriptParser::IdentifierNode::MEMBER_VARIABLE:
 		case GDScriptParser::IdentifierNode::MEMBER_CONSTANT:
 		case GDScriptParser::IdentifierNode::MEMBER_FUNCTION:
@@ -2694,6 +2746,18 @@ static bool _guess_identifier_type_from_base(GDScriptParser::CompletionContext &
 						}
 					}
 
+					List<MethodInfo> signals;
+					scr->get_script_signal_list(&signals);
+					for (const MethodInfo &signal : signals) {
+						if (signal.name == p_identifier) {
+							r_type.type.type_source = GDScriptParser::DataType::ANNOTATED_EXPLICIT;
+							r_type.type.kind = GDScriptParser::DataType::BUILTIN;
+							r_type.type.builtin_type = Variant::SIGNAL;
+							r_type.type.method_info = signal;
+							return true;
+						}
+					}
+
 					if (scr->has_method(p_identifier)) {
 						MethodInfo mi = scr->get_method_info(p_identifier);
 						r_type = _callable_type_from_method_info(mi);
@@ -2733,6 +2797,15 @@ static bool _guess_identifier_type_from_base(GDScriptParser::CompletionContext &
 						r_type = _type_from_property(prop);
 						return true;
 					}
+				}
+
+				MethodInfo signal;
+				if (ClassDB::get_signal(class_name, p_identifier, &signal)) {
+					r_type.type.type_source = GDScriptParser::DataType::ANNOTATED_EXPLICIT;
+					r_type.type.kind = GDScriptParser::DataType::BUILTIN;
+					r_type.type.builtin_type = Variant::SIGNAL;
+					r_type.type.method_info = signal;
+					return true;
 				}
 
 				MethodInfo method;
@@ -4421,6 +4494,13 @@ static Error _lookup_symbol_from_base(const GDScriptParser::DataType &p_base, co
 		case GDScriptParser::COMPLETION_PROPERTY_METHOD:
 		case GDScriptParser::COMPLETION_SUBSCRIPT: {
 			GDScriptParser::DataType base_type;
+			if (context.is_builder_context && context.builder_base_expression != nullptr) {
+				GDScriptCompletionIdentifier builder_base;
+				if (_guess_builder_base_type(context, builder_base) && _lookup_symbol_from_base(builder_base.type, p_symbol, r_result) == OK) {
+					return OK;
+				}
+			}
+
 			if (context.current_class) {
 				if (context.type != GDScriptParser::COMPLETION_SUPER_METHOD) {
 					base_type = context.current_class->get_datatype();

@@ -271,6 +271,12 @@ void (*type_init_function_table[])(Variant *) = {
 		&&OPCODE_SET_NAMED_VALIDATED, \
 		&&OPCODE_GET_NAMED, \
 		&&OPCODE_GET_NAMED_VALIDATED, \
+		&&OPCODE_BUILDER_PUSH, \
+		&&OPCODE_BUILDER_SET_NAMED, \
+		&&OPCODE_BUILDER_GET_NAMED, \
+		&&OPCODE_BUILDER_CALL, \
+		&&OPCODE_BUILDER_ATTACH_CHILD, \
+		&&OPCODE_BUILDER_POP, \
 		&&OPCODE_SET_MEMBER, \
 		&&OPCODE_GET_MEMBER, \
 		&&OPCODE_SET_STATIC_VARIABLE, \
@@ -535,6 +541,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	Variant retvalue;
 	Variant *stack = nullptr;
 	Variant **instruction_args = nullptr;
+	Vector<Variant *> builder_stack;
 	int defarg = 0;
 
 	uint32_t alloca_size = 0;
@@ -1299,6 +1306,152 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				getter(src, dst);
 				ip += 4;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_PUSH) {
+				CHECK_SPACE(1);
+				GET_VARIANT_PTR(src, 0);
+				builder_stack.push_back(src);
+				ip += 2;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_SET_NAMED) {
+				CHECK_SPACE(2);
+				if (unlikely(builder_stack.is_empty())) {
+					err_text = "Invalid builder stack state.";
+					OPCODE_BREAK;
+				}
+
+				Variant *dst = builder_stack[builder_stack.size() - 1];
+				GET_VARIANT_PTR(value, 0);
+
+				int indexname = _code_ptr[ip + 2];
+				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
+				const StringName *index = &_global_names_ptr[indexname];
+
+				bool valid;
+				dst->set_named(*index, *value, valid);
+
+#ifdef DEBUG_ENABLED
+				if (!valid) {
+					if (dst->is_read_only()) {
+						err_text = "Invalid builder assignment on read-only value (on base: '" + _get_var_type(dst) + "').";
+					} else {
+						err_text = "Invalid builder assignment of property or key '" + String(*index) + "' with value of type '" + _get_var_type(value) + "' on a base object of type '" + _get_var_type(dst) + "'.";
+					}
+					OPCODE_BREAK;
+				}
+#endif
+				ip += 3;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_GET_NAMED) {
+				CHECK_SPACE(2);
+				if (unlikely(builder_stack.is_empty())) {
+					err_text = "Invalid builder stack state.";
+					OPCODE_BREAK;
+				}
+
+				Variant *src = builder_stack[builder_stack.size() - 1];
+				GET_VARIANT_PTR(dst, 0);
+
+				int indexname = _code_ptr[ip + 2];
+				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
+				const StringName *index = &_global_names_ptr[indexname];
+
+				bool valid;
+#ifdef DEBUG_ENABLED
+				Variant ret = src->get_named(*index, valid);
+#else
+				*dst = src->get_named(*index, valid);
+#endif
+#ifdef DEBUG_ENABLED
+				if (!valid) {
+					err_text = "Invalid builder access to property or key '" + index->operator String() + "' on a base object of type '" + _get_var_type(src) + "'.";
+					OPCODE_BREAK;
+				}
+				*dst = ret;
+#endif
+				ip += 3;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_CALL) {
+				if (unlikely(builder_stack.is_empty())) {
+					err_text = "Invalid builder stack state.";
+					OPCODE_BREAK;
+				}
+
+				LOAD_INSTRUCTION_ARGS
+				CHECK_SPACE(2 + instr_arg_count);
+				ip += instr_arg_count;
+
+				int argc = _code_ptr[ip + 1];
+				GD_ERR_BREAK(argc < 0);
+
+				int methodname_idx = _code_ptr[ip + 2];
+				GD_ERR_BREAK(methodname_idx < 0 || methodname_idx >= _global_names_count);
+				const StringName *methodname = &_global_names_ptr[methodname_idx];
+
+				Variant *base = builder_stack[builder_stack.size() - 1];
+				Variant **argptrs = instruction_args;
+				Variant temp_ret;
+				Callable::CallError err;
+				base->callp(*methodname, (const Variant **)argptrs, argc, temp_ret, err);
+
+#ifdef DEBUG_ENABLED
+				if (err.error != Callable::CallError::CALL_OK) {
+					err_text = _get_call_error(vformat("function '%s'", *methodname), (const Variant **)argptrs, argc, temp_ret, err);
+					OPCODE_BREAK;
+				}
+#endif
+				ip += 3;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_ATTACH_CHILD) {
+				CHECK_SPACE(0);
+				if (unlikely(builder_stack.size() < 2)) {
+					err_text = "Invalid builder stack state.";
+					OPCODE_BREAK;
+				}
+
+				Variant *child = builder_stack[builder_stack.size() - 1];
+				Variant *parent = builder_stack[builder_stack.size() - 2];
+				const Variant *args[1] = { child };
+				Variant temp_ret;
+				Callable::CallError err;
+				parent->callp(SNAME("add_child"), args, 1, temp_ret, err);
+
+#ifdef DEBUG_ENABLED
+				if (err.error != Callable::CallError::CALL_OK) {
+					err_text = _get_call_error("function 'add_child'", args, 1, temp_ret, err);
+					OPCODE_BREAK;
+				}
+#endif
+
+				builder_stack.resize(builder_stack.size() - 1);
+				ip += 1;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_BUILDER_POP) {
+				CHECK_SPACE(1);
+				if (unlikely(builder_stack.is_empty())) {
+					err_text = "Invalid builder stack state.";
+					OPCODE_BREAK;
+				}
+
+				GET_VARIANT_PTR(dst, 0);
+				Variant *src = builder_stack[builder_stack.size() - 1];
+				if (dst != src) {
+					*dst = *src;
+				}
+				builder_stack.resize(builder_stack.size() - 1);
+				ip += 2;
 			}
 			DISPATCH_OPCODE;
 

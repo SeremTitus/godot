@@ -308,6 +308,10 @@ String GDScriptDocGen::docvalue_from_expression(const GDP::ExpressionNode *p_exp
 				return call->function_name.operator String() + (call->arguments.is_empty() ? "()" : "(...)");
 			}
 		} break;
+		case GDP::Node::BUILDER_EXPRESSION: {
+			const GDP::BuilderExpressionNode *builder = static_cast<const GDP::BuilderExpressionNode *>(p_expression);
+			return docvalue_from_expression(builder->initializer) + " { ... }";
+		} break;
 		case GDP::Node::DICTIONARY: {
 			const GDP::DictionaryNode *dict = static_cast<const GDP::DictionaryNode *>(p_expression);
 			return dict->elements.is_empty() ? "{}" : "{...}";

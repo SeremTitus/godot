@@ -306,6 +306,7 @@ public:
 			ASSIGNMENT,
 			AWAIT,
 			BINARY_OPERATOR,
+			BUILDER_EXPRESSION,
 			BREAK,
 			BREAKPOINT,
 			CALL,
@@ -489,6 +490,15 @@ public:
 
 		BinaryOpNode() {
 			type = BINARY_OPERATOR;
+		}
+	};
+
+	struct BuilderExpressionNode : public ExpressionNode {
+		ExpressionNode *initializer = nullptr;
+		Vector<ExpressionNode *> items;
+
+		BuilderExpressionNode() {
+			type = BUILDER_EXPRESSION;
 		}
 	};
 
@@ -904,6 +914,7 @@ public:
 			LOCAL_CONSTANT,
 			LOCAL_ITERATOR, // `for` loop iterator.
 			LOCAL_BIND, // Pattern bind.
+			BUILDER_RECEIVER,
 			MEMBER_VARIABLE,
 			MEMBER_CONSTANT,
 			MEMBER_FUNCTION,
@@ -1336,6 +1347,8 @@ public:
 		Variant::Type builtin_type = Variant::VARIANT_MAX;
 		Node *node = nullptr;
 		Object *base = nullptr;
+		ExpressionNode *builder_base_expression = nullptr;
+		bool is_builder_context = false;
 		GDScriptParser *parser = nullptr;
 		CompletionCall call;
 	};
@@ -1352,6 +1365,7 @@ private:
 	bool can_break = false;
 	bool can_continue = false;
 	List<bool> multiline_stack;
+	List<BuilderExpressionNode *> builder_stack;
 	HashMap<String, Ref<GDScriptParserRef>> depended_parsers;
 
 	ClassNode *head = nullptr;
@@ -1605,6 +1619,7 @@ private:
 	ExpressionNode *parse_assignment(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_array(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_dictionary(ExpressionNode *p_previous_operand, bool p_can_assign);
+	ExpressionNode *parse_builder(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_call(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_get_node(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_preload(ExpressionNode *p_previous_operand, bool p_can_assign);
@@ -1617,6 +1632,12 @@ private:
 	ExpressionNode *parse_type_test(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_yield(ExpressionNode *p_previous_operand, bool p_can_assign);
 	ExpressionNode *parse_invalid_token(ExpressionNode *p_previous_operand, bool p_can_assign);
+	bool is_builder_item_expression(ExpressionNode *p_expression) const;
+	bool is_builder_head_expression(ExpressionNode *p_expression) const;
+	bool is_builder_child_constructor_call(ExpressionNode *p_expression) const;
+	bool is_builder_target_expression(ExpressionNode *p_expression) const;
+	bool builder_item_contains_await(ExpressionNode *p_expression) const;
+	bool mark_builder_head(ExpressionNode *p_expression);
 	TypeNode *parse_type(bool p_allow_void = false);
 
 #ifdef TOOLS_ENABLED
@@ -1682,6 +1703,7 @@ public:
 		void print_assignment(AssignmentNode *p_assignment);
 		void print_await(AwaitNode *p_await);
 		void print_binary_op(BinaryOpNode *p_binary_op);
+		void print_builder(BuilderExpressionNode *p_builder);
 		void print_call(CallNode *p_call);
 		void print_cast(CastNode *p_cast);
 		void print_class(ClassNode *p_class);

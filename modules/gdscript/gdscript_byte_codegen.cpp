@@ -882,6 +882,41 @@ void GDScriptByteCodeGenerator::write_get_named(const Address &p_target, const S
 	append(p_name);
 }
 
+void GDScriptByteCodeGenerator::write_builder_push(const Address &p_source) {
+	append_opcode(GDScriptFunction::OPCODE_BUILDER_PUSH);
+	append(p_source);
+}
+
+void GDScriptByteCodeGenerator::write_builder_set_named(const StringName &p_name, const Address &p_source) {
+	append_opcode(GDScriptFunction::OPCODE_BUILDER_SET_NAMED);
+	append(p_source);
+	append(p_name);
+}
+
+void GDScriptByteCodeGenerator::write_builder_get_named(const Address &p_target, const StringName &p_name) {
+	append_opcode(GDScriptFunction::OPCODE_BUILDER_GET_NAMED);
+	append(p_target);
+	append(p_name);
+}
+
+void GDScriptByteCodeGenerator::write_builder_call(const StringName &p_function_name, const Vector<Address> &p_arguments) {
+	append_opcode_and_argcount(GDScriptFunction::OPCODE_BUILDER_CALL, p_arguments.size());
+	for (int i = 0; i < p_arguments.size(); i++) {
+		append(p_arguments[i]);
+	}
+	append(p_arguments.size());
+	append(p_function_name);
+}
+
+void GDScriptByteCodeGenerator::write_builder_attach_child() {
+	append_opcode(GDScriptFunction::OPCODE_BUILDER_ATTACH_CHILD);
+}
+
+void GDScriptByteCodeGenerator::write_builder_pop(const Address &p_target) {
+	append_opcode(GDScriptFunction::OPCODE_BUILDER_POP);
+	append(p_target);
+}
+
 void GDScriptByteCodeGenerator::write_set_member(const Address &p_value, const StringName &p_name) {
 	append_opcode(GDScriptFunction::OPCODE_SET_MEMBER);
 	append(p_value);

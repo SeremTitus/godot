@@ -1,0 +1,2 @@
+GDTEST_ANALYZER_ERROR
+>> ERROR at line 8: Too few arguments for "NeedsArgs" constructor. Expected at least 1 but received 0.

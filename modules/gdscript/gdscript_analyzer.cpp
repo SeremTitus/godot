@@ -1643,6 +1643,7 @@ void GDScriptAnalyzer::resolve_node(GDScriptParser::Node *p_node, bool p_is_root
 		case GDScriptParser::Node::ASSIGNMENT:
 		case GDScriptParser::Node::AWAIT:
 		case GDScriptParser::Node::BINARY_OPERATOR:
+		case GDScriptParser::Node::BUILDER_EXPRESSION:
 		case GDScriptParser::Node::CALL:
 		case GDScriptParser::Node::CAST:
 		case GDScriptParser::Node::DICTIONARY:
@@ -2622,6 +2623,9 @@ void GDScriptAnalyzer::reduce_expression(GDScriptParser::ExpressionNode *p_expre
 		case GDScriptParser::Node::BINARY_OPERATOR:
 			reduce_binary_op(static_cast<GDScriptParser::BinaryOpNode *>(p_expression));
 			break;
+		case GDScriptParser::Node::BUILDER_EXPRESSION:
+			reduce_builder(static_cast<GDScriptParser::BuilderExpressionNode *>(p_expression));
+			break;
 		case GDScriptParser::Node::CALL:
 			reduce_call(static_cast<GDScriptParser::CallNode *>(p_expression), false, p_is_root);
 			break;
@@ -3179,6 +3183,100 @@ void GDScriptAnalyzer::reduce_binary_op(GDScriptParser::BinaryOpNode *p_binary_o
 	p_binary_op->set_datatype(result);
 }
 
+void GDScriptAnalyzer::reduce_builder(GDScriptParser::BuilderExpressionNode *p_builder) {
+	GDScriptParser::CallNode *constructor_call = nullptr;
+	GDScriptParser::DataType builder_meta_type;
+	if (p_builder->initializer != nullptr && p_builder->initializer->type == GDScriptParser::Node::CALL) {
+		constructor_call = static_cast<GDScriptParser::CallNode *>(p_builder->initializer);
+
+		for (int i = 0; i < constructor_call->arguments.size(); i++) {
+			reduce_expression(constructor_call->arguments[i]);
+		}
+
+		reduce_expression(constructor_call->callee);
+		builder_meta_type = constructor_call->callee->get_datatype();
+	} else {
+		reduce_expression(p_builder->initializer);
+		builder_meta_type = p_builder->initializer != nullptr ? p_builder->initializer->get_datatype() : GDScriptParser::DataType();
+	}
+
+	const bool valid_meta_kind = builder_meta_type.kind == GDScriptParser::DataType::NATIVE ||
+			builder_meta_type.kind == GDScriptParser::DataType::SCRIPT ||
+			builder_meta_type.kind == GDScriptParser::DataType::CLASS;
+
+	if (!builder_meta_type.is_meta_type || !valid_meta_kind) {
+		push_error("Builder expressions must construct a class or metatype instance.", p_builder->initializer);
+		return;
+	}
+
+	if (Engine::get_singleton()->has_singleton(builder_meta_type.native_type)) {
+		push_error(vformat(R"(Cannot construct native class "%s" because it is an engine singleton.)", builder_meta_type.native_type), p_builder->initializer);
+	}
+	if ((builder_meta_type.kind == GDScriptParser::DataType::CLASS && builder_meta_type.class_type->is_abstract) ||
+			(builder_meta_type.kind == GDScriptParser::DataType::SCRIPT && builder_meta_type.script_type.is_valid() && builder_meta_type.script_type->is_abstract())) {
+		push_error(vformat(R"(Cannot construct abstract class "%s".)", builder_meta_type.to_string()), p_builder->initializer);
+	}
+
+	GDScriptParser::DataType builder_instance_type = type_from_metatype(builder_meta_type);
+	p_builder->set_datatype(builder_instance_type);
+
+	GDScriptParser::DataType return_type;
+	List<GDScriptParser::DataType> par_types;
+	int default_arg_count = 0;
+	BitField<MethodFlags> method_flags;
+	if (get_function_signature(p_builder->initializer, true, builder_meta_type, SNAME("new"), return_type, par_types, default_arg_count, method_flags)) {
+		if (constructor_call != nullptr) {
+			constructor_call->is_static = true;
+			constructor_call->set_datatype(return_type);
+			validate_call_arg(par_types, default_arg_count, method_flags.has_flag(METHOD_FLAG_VARARG), constructor_call);
+		} else {
+			const int required_arg_count = par_types.size() - default_arg_count;
+			if (required_arg_count > 0) {
+				push_error(vformat(R"*(Too few arguments for "%s" constructor. Expected at least %d but received 0.)*", builder_meta_type.to_string(), required_arg_count), p_builder->initializer);
+			}
+		}
+	}
+
+	builder_type_stack.push_back(builder_instance_type);
+	Finally pop_builder([this]() {
+		builder_type_stack.pop_back();
+	});
+
+	for (int i = 0; i < p_builder->items.size(); i++) {
+		GDScriptParser::ExpressionNode *item = p_builder->items[i];
+		reduce_expression(item, true);
+
+		const bool is_child_item = item->type == GDScriptParser::Node::BUILDER_EXPRESSION ||
+				(item->type == GDScriptParser::Node::CALL &&
+						static_cast<const GDScriptParser::CallNode *>(item)->function_name == SNAME("new") &&
+						static_cast<const GDScriptParser::CallNode *>(item)->callee != nullptr &&
+						static_cast<const GDScriptParser::CallNode *>(item)->callee->type == GDScriptParser::Node::SUBSCRIPT &&
+						static_cast<const GDScriptParser::SubscriptNode *>(static_cast<const GDScriptParser::CallNode *>(item)->callee)->is_attribute &&
+						static_cast<const GDScriptParser::SubscriptNode *>(static_cast<const GDScriptParser::CallNode *>(item)->callee)->attribute != nullptr &&
+						static_cast<const GDScriptParser::SubscriptNode *>(static_cast<const GDScriptParser::CallNode *>(item)->callee)->attribute->name == SNAME("new"));
+
+		if (!is_child_item) {
+			continue;
+		}
+
+		GDScriptParser::DataType return_type_dummy;
+		List<GDScriptParser::DataType> child_param_types;
+		int child_default_arg_count = 0;
+		BitField<MethodFlags> child_method_flags;
+		if (!get_function_signature(item, false, builder_instance_type, SNAME("add_child"), return_type_dummy, child_param_types, child_default_arg_count, child_method_flags)) {
+			push_error(vformat(R"(Cannot nest builder child "%s" because base "%s" has no add_child() method.)", item->get_datatype().to_string(), builder_instance_type.to_string()), item);
+			continue;
+		}
+		if (child_param_types.is_empty()) {
+			push_error(vformat(R"(Cannot nest builder child "%s" because add_child() on "%s" has no child parameter.)", item->get_datatype().to_string(), builder_instance_type.to_string()), item);
+			continue;
+		}
+		if (!is_type_compatible(child_param_types.front()->get(), item->get_datatype(), true, item)) {
+			push_error(vformat(R"(Cannot add builder child "%s" to "%s" via add_child().)", item->get_datatype().to_string(), builder_instance_type.to_string()), item);
+		}
+	}
+}
+
 #ifdef SUGGEST_GODOT4_RENAMES
 const char *get_rename_from_map(const char *map[][2], String key) {
 	for (int index = 0; map[index][0]; index++) {
@@ -3249,8 +3347,10 @@ void GDScriptAnalyzer::reduce_call(GDScriptParser::CallNode *p_call, bool p_is_a
 
 	GDScriptParser::Node::Type callee_type = p_call->get_callee_type();
 	GDScriptParser::DataType call_type;
+	const GDScriptParser::IdentifierNode *callee_id = (!p_call->is_super && callee_type == GDScriptParser::Node::IDENTIFIER) ? static_cast<const GDScriptParser::IdentifierNode *>(p_call->callee) : nullptr;
+	const bool is_builder_receiver_call = callee_id != nullptr && callee_id->source == GDScriptParser::IdentifierNode::BUILDER_RECEIVER;
 
-	if (!p_call->is_super && callee_type == GDScriptParser::Node::IDENTIFIER) {
+	if (!is_builder_receiver_call && !p_call->is_super && callee_type == GDScriptParser::Node::IDENTIFIER) {
 		// Call to name directly.
 		StringName function_name = p_call->function_name;
 
@@ -3550,9 +3650,20 @@ void GDScriptAnalyzer::reduce_call(GDScriptParser::CallNode *p_call, bool p_is_a
 			push_error("Cannot use `super()` inside a lambda.", p_call);
 		}
 	} else if (callee_type == GDScriptParser::Node::IDENTIFIER) {
-		base_type = parser->current_class->get_datatype();
-		base_type.is_meta_type = false;
-		is_self = true;
+		if (is_builder_receiver_call) {
+			if (builder_type_stack.is_empty()) {
+				push_error("Builder receiver can only be used inside a builder expression.", p_call->callee);
+				p_call->set_datatype(call_type);
+				mark_node_unsafe(p_call);
+				return;
+			}
+			base_type = builder_type_stack.back()->get();
+			is_self = false;
+		} else {
+			base_type = parser->current_class->get_datatype();
+			base_type.is_meta_type = false;
+			is_self = true;
+		}
 	} else if (callee_type == GDScriptParser::Node::SUBSCRIPT) {
 		GDScriptParser::SubscriptNode *subscript = static_cast<GDScriptParser::SubscriptNode *>(p_call->callee);
 		if (subscript->base == nullptr) {
@@ -3709,16 +3820,16 @@ void GDScriptAnalyzer::reduce_call(GDScriptParser::CallNode *p_call, bool p_is_a
 				push_error(vformat(R"*(The native enum "%s" does not behave like Dictionary and does not have methods of its own.)*", base_type.enum_type), p_call->callee);
 			}
 		} else if (!p_call->is_super && callee_type != GDScriptParser::Node::NONE) { // Check if the name exists as something else.
-			GDScriptParser::IdentifierNode *callee_id;
+			GDScriptParser::IdentifierNode *resolved_callee_id;
 			if (callee_type == GDScriptParser::Node::IDENTIFIER) {
-				callee_id = static_cast<GDScriptParser::IdentifierNode *>(p_call->callee);
+				resolved_callee_id = static_cast<GDScriptParser::IdentifierNode *>(p_call->callee);
 			} else {
 				// Can only be attribute.
-				callee_id = static_cast<GDScriptParser::SubscriptNode *>(p_call->callee)->attribute;
+				resolved_callee_id = static_cast<GDScriptParser::SubscriptNode *>(p_call->callee)->attribute;
 			}
-			if (callee_id) {
-				reduce_identifier_from_base(callee_id, &base_type);
-				GDScriptParser::DataType callee_datatype = callee_id->get_datatype();
+			if (resolved_callee_id) {
+				reduce_identifier_from_base(resolved_callee_id, &base_type);
+				GDScriptParser::DataType callee_datatype = resolved_callee_id->get_datatype();
 				if (callee_datatype.is_set() && !callee_datatype.is_variant()) {
 					found = true;
 					if (callee_datatype.builtin_type == Variant::CALLABLE) {
@@ -4437,6 +4548,17 @@ void GDScriptAnalyzer::reduce_identifier(GDScriptParser::IdentifierNode *p_ident
 			p_identifier->set_datatype(result);
 			found_source = true;
 		} break;
+		case GDScriptParser::IdentifierNode::BUILDER_RECEIVER: {
+			found_source = true;
+			if (builder_type_stack.is_empty()) {
+				push_error("Builder receiver can only be used inside a builder expression.", p_identifier);
+				break;
+			}
+
+			GDScriptParser::DataType builder_type = builder_type_stack.back()->get();
+			reduce_identifier_from_base(p_identifier, &builder_type);
+			p_identifier->source = GDScriptParser::IdentifierNode::BUILDER_RECEIVER;
+		} break;
 		case GDScriptParser::IdentifierNode::UNDEFINED_SOURCE:
 		case GDScriptParser::IdentifierNode::MEMBER_FUNCTION:
 		case GDScriptParser::IdentifierNode::MEMBER_CLASS:
@@ -4502,6 +4624,7 @@ void GDScriptAnalyzer::reduce_identifier(GDScriptParser::IdentifierNode *p_ident
 				case GDScriptParser::IdentifierNode::LOCAL_ITERATOR:
 				case GDScriptParser::IdentifierNode::LOCAL_BIND:
 					break; // Need to capture.
+				case GDScriptParser::IdentifierNode::BUILDER_RECEIVER:
 				case GDScriptParser::IdentifierNode::UNDEFINED_SOURCE: // A global.
 				case GDScriptParser::IdentifierNode::LOCAL_CONSTANT:
 				case GDScriptParser::IdentifierNode::MEMBER_VARIABLE:

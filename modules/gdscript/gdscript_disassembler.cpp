@@ -343,6 +343,57 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 4;
 			} break;
+			case OPCODE_BUILDER_PUSH: {
+				text += "builder_push ";
+				text += DADDR(1);
+
+				incr += 2;
+			} break;
+			case OPCODE_BUILDER_SET_NAMED: {
+				text += "builder_set_named [\"";
+				text += _global_names_ptr[_code_ptr[ip + 2]];
+				text += "\"] = ";
+				text += DADDR(1);
+
+				incr += 3;
+			} break;
+			case OPCODE_BUILDER_GET_NAMED: {
+				text += "builder_get_named ";
+				text += DADDR(1);
+				text += " = [\"";
+				text += _global_names_ptr[_code_ptr[ip + 2]];
+				text += "\"]";
+
+				incr += 3;
+			} break;
+			case OPCODE_BUILDER_CALL: {
+				int instr_var_args = _code_ptr[++ip];
+				int argc = _code_ptr[ip + 1 + instr_var_args];
+
+				text += "builder_call ";
+				text += _global_names_ptr[_code_ptr[ip + 2 + instr_var_args]];
+				text += "(";
+				for (int i = 0; i < argc; i++) {
+					if (i > 0) {
+						text += ", ";
+					}
+					text += DADDR(1 + i);
+				}
+				text += ")";
+
+				incr += 4 + instr_var_args;
+			} break;
+			case OPCODE_BUILDER_ATTACH_CHILD: {
+				text += "builder_attach_child";
+
+				incr += 1;
+			} break;
+			case OPCODE_BUILDER_POP: {
+				text += "builder_pop ";
+				text += DADDR(1);
+
+				incr += 2;
+			} break;
 			case OPCODE_SET_MEMBER: {
 				text += "set_member ";
 				text += "[\"";

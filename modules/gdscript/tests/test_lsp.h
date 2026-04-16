@@ -494,6 +494,14 @@ func f():
 			test_resolve_symbols(uri, all_test_data, all_test_data);
 		}
 
+		SUBCASE("Can get correct ranges for builder expressions") {
+			String path = "res://lsp/builder_expression.gd";
+			assert_no_errors_in(path);
+			String uri = workspace->get_file_uri(path);
+			Vector<InlineTestData> all_test_data = read_tests(path);
+			test_resolve_symbols(uri, all_test_data, all_test_data);
+		}
+
 		memdelete(efs);
 		finish_language();
 	}
